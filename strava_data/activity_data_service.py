@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import threading
 import time
 from enum import Enum
 from dataclasses import asdict, dataclass
@@ -166,6 +167,9 @@ class ActivityDataService:
     SHORT_WINDOW_SECONDS = 15 * 60
     RESET_LAG_SECONDS = 120.0
     RESET_RETRY_SECONDS = 30.0
+    # Refresh tokens rotate. Overlapping clients can invalidate each other, so every
+    # Strava call in this process shares one lock (including the wait between retries).
+    _api_lock = threading.Lock()
 
     def __init__(
         self,
@@ -293,6 +297,14 @@ class ActivityDataService:
         time.sleep(wait_s)
 
     def _call_with_retries(self, operation: str, fn: Callable[[], T]) -> T:
+        with ActivityDataService._api_lock:
+            try:
+                return self._call_with_retries_body(operation, fn)
+            finally:
+                if isinstance(self._auth, StravaAuthService) and self._client is not None:
+                    self._auth.save_tokens()
+
+    def _call_with_retries_body(self, operation: str, fn: Callable[[], T]) -> T:
         if not self._can_make_request():
             raise ApiQuotaExceeded(
                 "Request budget exhausted (max_api_requests); partial results were saved."
@@ -459,6 +471,20 @@ class ActivityDataService:
             if newest is None or newest <= cursor:
                 break
             cursor = newest
+
+    def get_detailed_activity(self, activity_id: int) -> DetailedActivity:
+        """Fetch one activity, including mile and kilometer splits when Strava has them."""
+        return self._call_with_retries(
+            f"Fetch activity detail {activity_id}",
+            lambda: self.client.get_activity(activity_id, include_all_efforts=False),
+        )
+
+    def get_activity_laps(self, activity_id: int) -> list[Any]:
+        """Fetch the watch laps for one activity. This is a separate request from splits."""
+        return self._call_with_retries(
+            f"Fetch activity laps {activity_id}",
+            lambda: list(self.client.get_activity_laps(activity_id)),
+        )
 
     def activity_to_record(
         self,
@@ -779,6 +805,7 @@ class ActivityDataService:
         max_records: int | None = None,
         max_api_requests: int | None = None,
         checkpoint_every: int = 10,
+        on_checkpoint: Callable[[int, int], None] | None = None,
     ) -> tuple[int, int]:
         """
         Fetch activities that started after ``since`` and merge them into ``output_path``.
@@ -808,6 +835,8 @@ class ActivityDataService:
             added += new
             updated += changed
             pending.clear()
+            if on_checkpoint is not None:
+                on_checkpoint(added, updated)
 
         records = self.iter_records(
             include_map_polyline=include_map_polyline,

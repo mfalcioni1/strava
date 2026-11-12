@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Training log</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <p class="eyebrow">Strava</p>
+      <p class="brand-name">Training log</p>
+    </div>
+    <div class="month-nav">
+      <h1 id="month-label">Loading</h1>
+      <button type="button" id="this-month" class="text-button">Today</button>
+    </div>
+    <div class="sync-box">
+      <p id="sync-status" class="sync-status" aria-live="polite">
+        <span id="sync-dot" class="dot"></span>
+        <span id="sync-text">Checking Strava…</span>
+      </p>
+      <button type="button" id="sync-button">Sync</button>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <main id="calendar" class="calendar">
+    <div class="cal-head" id="cal-head">
+      <div class="gutter-head">Week</div>
+      <div class="dow">Monday</div>
+      <div class="dow">Tuesday</div>
+      <div class="dow">Wednesday</div>
+      <div class="dow">Thursday</div>
+      <div class="dow">Friday</div>
+      <div class="dow">Saturday</div>
+      <div class="dow">Sunday</div>
+    </div>
+    <div id="earlier" class="earlier"></div>
+    <div id="months"></div>
+  </main>
+  <div id="backdrop" class="backdrop" hidden></div>
+  <aside id="panel" class="panel" hidden role="dialog" aria-modal="true" aria-labelledby="panel-title">
+    <div class="panel-bar">
+      <div>
+        <p id="panel-kicker" class="eyebrow"></p>
+        <h2 id="panel-title"></h2>
+        <p id="panel-stats" class="panel-stats"></p>
+      </div>
+      <button type="button" id="panel-close">Close</button>
+    </div>
+    <div class="unit-toggle" role="group" aria-label="Splits or laps">
+      <button type="button" id="view-splits" aria-pressed="true">Splits</button>
+      <button type="button" id="view-laps" aria-pressed="false">Laps</button>
+    </div>
+    <div class="unit-toggle" role="group" aria-label="Distance unit">
+      <button type="button" id="unit-mi" aria-pressed="true">Miles</button>
+      <button type="button" id="unit-km" aria-pressed="false">Kilometers</button>
+    </div>
+    <div id="panel-body"></div>
+  </aside>
+  <script src="/static/app.js"></script>
+</body>
+</html>

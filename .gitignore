@@ -7,3 +7,5 @@ __pycache__/
 *.zip
 *.xlsx
 data/activities/
+data/splits/
+data/web_sync_state.json

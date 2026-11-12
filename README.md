@@ -11,7 +11,19 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-On the first API run (no `STRAVA_REFRESH_TOKEN` in `.env` yet), the sync prints an authorization URL. Open it, approve access, and paste the `code` value from the redirect URL (`http://127.0.0.1:5000/authorization?...&code=...`) at the prompt. The access and refresh tokens are then saved to `.env` and refreshed automatically on later runs.
+On the first API run (no `STRAVA_REFRESH_TOKEN` in `.env` yet), the sync prints an authorization URL. Open it, approve access, and paste the `code` value from the redirect URL (`http://127.0.0.1:5000/authorization?...&code=...`) at the prompt. The access and refresh tokens are then saved to `.env` and refreshed automatically on later runs. The training calendar below uses that same redirect, so approving access in the browser is enough — you don't paste a code.
+
+## Training calendar
+
+A local page lays the archive out as a Monday–Sunday calendar. Each day shows the session, mileage, and notes (the Strava description). Open a day to load its mile splits. **Laps** fetches the watch laps for that activity only; a full lap backfill is one Strava request per activity, so historic laps stay on demand. Both are cached in `data/splits/`.
+
+```powershell
+python serve_calendar.py
+```
+
+Then open http://127.0.0.1:5000. Use **Connect Strava** once. After that the page refreshes from the API every 15 minutes: new activities, late uploads from the last two days, and description edits in that window about twice a day. A Strava rate limit pauses the sync; the next pass continues where it stopped. The server listens on `127.0.0.1` only.
+
+It reads and updates `data/activities.jsonl`, the same file as the Excel export. A bulk-import archive is picked up as-is. `STRAVA_SYNC_INTERVAL_MINUTES` (minimum 5) and `STRAVA_SYNC_LOOKBACK_DAYS` change the schedule. The Strava app's redirect URL has to stay `http://127.0.0.1:5000/authorization`, so leave the server on port 5000.
 
 ## Sync activities to disk
 
