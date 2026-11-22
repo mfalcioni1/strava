@@ -141,6 +141,66 @@ class WebCalendarTests(unittest.TestCase):
         status = self.client.get("/api/status").get_json()
         self.assertIn("strava.com/oauth", status["authorize_url"])
 
+    def test_confirming_a_race_unlocks_threshold_and_zones(self) -> None:
+        race = {
+            "id": 22,
+            "name": "City 5k",
+            "sport_type": "Run",
+            "type": "Run",
+            "start_date": "2026-11-01T12:00:00+00:00",
+            "start_date_local": "2026-11-01T07:00:00",
+            "distance_m": 5000,
+            "distance_mi": 5000 / 1609.344,
+            "moving_time_s": 20 * 60,
+            "average_pace_min_per_mi": 6.44,
+        }
+        with self.activities.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(race) + "\n")
+        suggested = self.client.get("/api/activities/22/label").get_json()
+        self.assertEqual(suggested["race_status"], "suggested_race")
+        confirm = self.client.post(
+            "/api/activities/22/label",
+            json={"kind": "race", "distance_m": 5000},
+        )
+        self.assertEqual(confirm.status_code, 200)
+        self.assertIsNotNone(confirm.get_json()["thresholds"])
+        summary = self.client.get(
+            "/api/training-summary?from=2026-11-01&to=2026-11-11"
+        ).get_json()
+        self.assertAlmostEqual(summary["thresholds"]["vdot"], 49.8, delta=0.5)
+        self.assertIn("easy", summary["zones"])
+        self.assertTrue(any(item["id"] == 22 for item in summary["races"]))
+
+    def test_detail_fetch_without_a_token_stops_cleanly(self) -> None:
+        response = self.client.post(
+            "/api/detail-fetch",
+            json={"activity_ids": [11], "include_laps": True},
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["fetched"], [])
+        self.assertEqual(body["remaining"], [11])
+        self.assertIn("Connect Strava", body["stopped_reason"])
+
+    def test_home_page_includes_training_nav(self) -> None:
+        response = self.client.get("/")
+        self.assertIn(b"Training", response.data)
+        self.assertIn(b"training-from", response.data)
+        self.assertIn(b"Mark workouts", response.data)
+
+    def test_workout_label_can_be_set_without_race_kind(self) -> None:
+        response = self.client.post(
+            "/api/activities/11/label",
+            json={"workout": True},
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertTrue(body["is_workout"])
+        self.assertEqual(body["workout_status"], "workout")
+        calendar = self.client.get("/api/calendar?year=2026&month=11").get_json()
+        wednesday = calendar["weeks"][2]["days"][2]
+        self.assertTrue(wednesday["activities"][0]["is_workout"])
+
 
 if __name__ == "__main__":
     unittest.main()

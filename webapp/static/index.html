@@ -11,10 +11,20 @@
     <div class="brand">
       <p class="eyebrow">Strava</p>
       <p class="brand-name">Training log</p>
+      <nav class="main-nav" aria-label="Primary">
+        <button type="button" id="nav-calendar" aria-pressed="true">Calendar</button>
+        <button type="button" id="nav-training" aria-pressed="false">Training</button>
+      </nav>
     </div>
-    <div class="month-nav">
+    <div class="month-nav" id="calendar-nav">
       <h1 id="month-label">Loading</h1>
-      <button type="button" id="this-month" class="text-button">Today</button>
+      <div class="calendar-actions">
+        <button type="button" id="this-month" class="text-button">Today</button>
+        <button type="button" id="mark-workouts" class="text-button" aria-pressed="false">Mark workouts</button>
+      </div>
+    </div>
+    <div class="month-nav" id="training-nav" hidden>
+      <h1>Training profile</h1>
     </div>
     <div class="sync-box">
       <p id="sync-status" class="sync-status" aria-live="polite">
@@ -26,6 +36,8 @@
   </header>
   <div id="banner" class="banner" hidden></div>
   <main id="calendar" class="calendar">
+    <div id="calendar-strip" class="calendar-strip" hidden></div>
+    <div id="calendar-fetch-bar" class="calendar-fetch-bar" hidden></div>
     <div class="cal-head" id="cal-head">
       <div class="gutter-head">Week</div>
       <div class="dow">Monday</div>
@@ -38,6 +50,24 @@
     </div>
     <div id="earlier" class="earlier"></div>
     <div id="months"></div>
+  </main>
+  <main id="training" class="training" hidden>
+    <section class="training-controls">
+      <label>
+        From
+        <input type="date" id="training-from">
+      </label>
+      <label>
+        To
+        <input type="date" id="training-to">
+      </label>
+      <button type="button" id="training-apply">Apply</button>
+    </section>
+    <section id="threshold-card" class="training-card"></section>
+    <section id="zone-card" class="training-card"></section>
+    <section id="weeks-card" class="training-card"></section>
+    <section id="races-card" class="training-card"></section>
+    <section id="fetch-card" class="training-card"></section>
   </main>
   <div id="backdrop" class="backdrop" hidden></div>
   <aside id="panel" class="panel" hidden role="dialog" aria-modal="true" aria-labelledby="panel-title">

@@ -8,4 +8,5 @@ __pycache__/
 *.xlsx
 data/activities/
 data/splits/
+data/labels.json
 data/web_sync_state.json

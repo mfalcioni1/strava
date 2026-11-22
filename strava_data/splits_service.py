@@ -117,6 +117,17 @@ class SplitsService:
         if path.is_file():
             path.unlink()
 
+    def peek(self, activity_id: int) -> dict[str, Any] | None:
+        """Return the on-disk cache for an activity without calling Strava."""
+        return self._read(activity_id)
+
+    def cache_status(self, activity_id: int) -> dict[str, bool]:
+        cached = self._read(activity_id) or {}
+        return {
+            "has_splits": "splits_standard" in cached,
+            "has_laps": "laps" in cached,
+        }
+
     def get(self, activity_id: int) -> dict[str, Any]:
         cached = self._read(activity_id)
         if cached is not None and "splits_standard" in cached:

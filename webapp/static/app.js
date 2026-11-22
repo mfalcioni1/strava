@@ -17,6 +17,7 @@ const panelBody = document.getElementById("panel-body");
 const panelClose = document.getElementById("panel-close");
 
 const state = {
+  view: "calendar",
   months: new Map(),
   order: [],
   earliest: null,
@@ -25,6 +26,12 @@ const state = {
   selectedDate: null,
   unit: "mi",
   detail: "splits",
+  thresholds: null,
+  training: null,
+  fetchSelection: new Set(),
+  calendarAnchor: null,
+  markWorkouts: false,
+  expandedWeeks: new Set(),
 };
 
 const splitsById = new Map();
@@ -39,6 +46,15 @@ if (authError) {
 }
 
 document.getElementById("this-month").addEventListener("click", goToToday);
+document.getElementById("mark-workouts").addEventListener("click", toggleMarkWorkouts);
+document.getElementById("nav-calendar").addEventListener("click", () => setView("calendar"));
+document.getElementById("nav-training").addEventListener("click", () => setView("training"));
+document.getElementById("training-apply").addEventListener("click", () => loadTraining());
+document.getElementById("calendar-fetch-bar").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-calendar-fetch]");
+  if (!button || button.disabled) return;
+  runCalendarDetailFetch();
+});
 window.addEventListener("resize", syncStickyOffset);
 document.addEventListener("scroll", updateVisibleMonth, { passive: true });
 syncButton.addEventListener("click", onSyncClick);
@@ -49,9 +65,64 @@ document.getElementById("unit-km").addEventListener("click", () => setUnit("km")
 document.getElementById("view-splits").addEventListener("click", () => setDetail("splits"));
 document.getElementById("view-laps").addEventListener("click", () => setDetail("laps"));
 panelBody.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-fetch-laps]");
+  const fetchButton = event.target.closest("[data-fetch-laps]");
+  if (fetchButton && !fetchButton.disabled) {
+    fetchLaps(Number(fetchButton.dataset.fetchLaps));
+    return;
+  }
+  const workoutButton = event.target.closest("[data-label-workout]");
+  if (workoutButton && !workoutButton.disabled) {
+    saveLabel(Number(workoutButton.dataset.labelId), null, null, workoutButton.dataset.labelWorkout === "1");
+    return;
+  }
+  const labelButton = event.target.closest("[data-label-kind]");
+  if (labelButton && !labelButton.disabled) {
+    saveLabel(
+      Number(labelButton.dataset.labelId),
+      labelButton.dataset.labelKind,
+      labelButton.dataset.labelDistance || null
+    );
+  }
+});
+document.getElementById("fetch-card").addEventListener("click", (event) => {
+  const selectAll = event.target.closest("[data-fetch-select]");
+  if (selectAll) {
+    const mode = selectAll.dataset.fetchSelect;
+    const candidates = state.training?.fetch_candidates || [];
+    if (mode === "clear") state.fetchSelection.clear();
+    else {
+      for (const item of candidates) {
+        if (mode === "all" || (mode === "races" && item.race_status) || (mode === "workouts" && item.is_workout)) {
+          state.fetchSelection.add(item.id);
+        }
+      }
+    }
+    renderFetchCard(state.training);
+    return;
+  }
+  const checkbox = event.target.closest("[data-fetch-id]");
+  if (checkbox) {
+    const id = Number(checkbox.dataset.fetchId);
+    if (checkbox.checked) state.fetchSelection.add(id);
+    else state.fetchSelection.delete(id);
+    return;
+  }
+  const fetchButton = event.target.closest("[data-run-fetch]");
+  if (fetchButton && !fetchButton.disabled) runDetailFetch();
+});
+document.getElementById("races-card").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-label-kind]");
   if (!button || button.disabled) return;
-  fetchLaps(Number(button.dataset.fetchLaps));
+  saveLabel(Number(button.dataset.labelId), button.dataset.labelKind, button.dataset.labelDistance || null)
+    .then(() => loadTraining({ keepSelection: true }));
+});
+document.getElementById("weeks-card").addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-week-toggle]");
+  if (!toggle) return;
+  const weekStart = toggle.dataset.weekToggle;
+  if (state.expandedWeeks.has(weekStart)) state.expandedWeeks.delete(weekStart);
+  else state.expandedWeeks.add(weekStart);
+  if (state.training) renderWeeksCard(state.training);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -285,7 +356,23 @@ function monthTotals(data) {
 
 function renderSession(activity) {
   const block = el("div", "session");
-  block.append(el("p", `sport ${sportClass(activity.sport_type)}`, sportLabel(activity.sport_type)));
+  if (activity.is_workout) block.classList.add("is-workout");
+  if (activity.race_status === "race" || activity.race_status === "suggested_race") {
+    block.classList.add("is-race");
+  }
+  const title = el("div", "session-title");
+  title.append(el("p", `sport ${sportClass(activity.sport_type)}`, sportLabel(activity.sport_type)));
+  if (activity.is_workout) {
+    const badge = el(
+      "span",
+      `tag-badge ${activity.workout_status === "suggested_workout" ? "is-suggested" : "is-workout"}`,
+      activity.workout_status === "suggested_workout" ? "W?" : "W"
+    );
+    title.append(badge);
+  }
+  if (activity.race_status === "race") title.append(el("span", "tag-badge is-race", "R"));
+  else if (activity.race_status === "suggested_race") title.append(el("span", "tag-badge is-suggested", "R?"));
+  block.append(title);
   block.append(el("p", "session-name", activity.name || sportLabel(activity.sport_type)));
   const effort = activityEffort(activity);
   if (effort) block.append(el("p", "session-effort", effort));
@@ -305,10 +392,17 @@ function renderDay(day) {
   if (day.date === todayISO()) node.classList.add("is-today");
   if (day.date === state.selectedDate) node.classList.add("is-selected");
   if (!hasActivities) node.classList.add("is-empty");
+  if (state.markWorkouts && day.activities.some((activity) => activity.is_workout)) {
+    node.classList.add("is-workout-day");
+  }
   if (hasActivities) {
     node.type = "button";
-    node.addEventListener("click", () => openDay(day.date));
-    node.setAttribute("aria-label", `${longDate(day.date)}, ${dayTotalLabel(day) || "training"}`);
+    node.addEventListener("click", () => {
+      if (state.markWorkouts) toggleDayWorkouts(day.date);
+      else openDay(day.date);
+    });
+    const markHint = state.markWorkouts ? ", mark workouts" : "";
+    node.setAttribute("aria-label", `${longDate(day.date)}, ${dayTotalLabel(day) || "training"}${markHint}`);
   }
 
   const head = el("div", "day-head");
@@ -323,6 +417,56 @@ function renderDay(day) {
   return node;
 }
 
+function zoneMiles(zoneTotals) {
+  return {
+    easy: zoneTotals?.easy?.distance_mi || 0,
+    golden: zoneTotals?.golden?.distance_mi || 0,
+    above: zoneTotals?.above?.distance_mi || 0,
+  };
+}
+
+function zoneBar(zoneTotals) {
+  if (!state.thresholds || !zoneTotals) return null;
+  const { easy, golden, above } = zoneMiles(zoneTotals);
+  const total = easy + golden + above;
+  if (total < 0.01) return null;
+  const bar = el("div", "zone-bar");
+  bar.title = `Easy ${easy.toFixed(1)} · Golden ${golden.toFixed(1)} · Above ${above.toFixed(1)} mi`;
+  for (const [key, value] of [["easy", easy], ["golden", golden], ["above", above]]) {
+    if (value < 0.01) continue;
+    const slice = el("span", `zone-slice zone-${key}`);
+    slice.style.flexGrow = String(value);
+    bar.append(slice);
+  }
+  return bar;
+}
+
+function zoneLegend(zoneTotals) {
+  if (!state.thresholds || !zoneTotals) return null;
+  const { easy, golden, above } = zoneMiles(zoneTotals);
+  if (easy + golden + above < 0.01) return null;
+  const legend = el("div", "zone-legend");
+  legend.append(el("span", "zone-chip zone-easy", `E ${easy.toFixed(1)}`));
+  legend.append(el("span", "zone-chip zone-golden", `G ${golden.toFixed(1)}`));
+  legend.append(el("span", "zone-chip zone-above", `A ${above.toFixed(1)}`));
+  return legend;
+}
+
+function sumZoneTotals(weeks) {
+  const totals = { easy: 0, golden: 0, above: 0 };
+  for (const week of weeks) {
+    const miles = zoneMiles(week.zone_totals);
+    totals.easy += miles.easy;
+    totals.golden += miles.golden;
+    totals.above += miles.above;
+  }
+  return {
+    easy: { distance_mi: totals.easy },
+    golden: { distance_mi: totals.golden },
+    above: { distance_mi: totals.above },
+  };
+}
+
 function renderWeek(week) {
   const section = el("section", "week");
   const gutter = el("div", "gutter");
@@ -332,6 +476,8 @@ function renderWeek(week) {
   } else {
     gutter.append(el("span", "gutter-mi", "–"));
   }
+  const legend = zoneLegend(week.zone_totals);
+  if (legend) gutter.append(legend);
   section.append(gutter);
   for (const day of week.days) section.append(renderDay(day));
   return section;
@@ -356,8 +502,12 @@ function renderMonth(data) {
   }));
   heading.append(title);
   heading.append(el("p", null, monthTotals(data)));
+  const weeks = visibleWeeks(data);
+  const monthZones = sumZoneTotals(weeks);
+  const legend = zoneLegend(monthZones);
+  if (legend) heading.append(legend);
   section.append(heading);
-  for (const week of visibleWeeks(data)) section.append(renderWeek(week));
+  for (const week of weeks) section.append(renderWeek(week));
   return section;
 }
 
@@ -371,7 +521,14 @@ function rerenderMonth(key) {
 function syncStickyOffset() {
   const header = document.querySelector(".top");
   if (!header) return;
-  document.documentElement.style.setProperty("--sticky-top", `${header.offsetHeight}px`);
+  const headerHeight = header.offsetHeight;
+  document.documentElement.style.setProperty("--sticky-top", `${headerHeight}px`);
+  const strip = document.getElementById("calendar-strip");
+  const bar = document.getElementById("calendar-fetch-bar");
+  const stripHeight = strip && !strip.hidden ? strip.offsetHeight : 0;
+  const barHeight = bar && !bar.hidden ? bar.offsetHeight : 0;
+  document.documentElement.style.setProperty("--strip-height", `${stripHeight}px`);
+  document.documentElement.style.setProperty("--cal-head-top", `${headerHeight + stripHeight + barHeight}px`);
 }
 
 function updateVisibleMonth() {
@@ -414,7 +571,9 @@ function restoreAnchor(anchor) {
 }
 
 async function fetchMonth(year, month) {
-  return getJson(`/api/calendar?year=${year}&month=${month}`);
+  const data = await getJson(`/api/calendar?year=${year}&month=${month}`);
+  if (data.thresholds) state.thresholds = data.thresholds;
+  return data;
 }
 
 function metaLine(activity) {
@@ -434,11 +593,64 @@ function metaLine(activity) {
   return parts.join(" · ");
 }
 
+function labelButton(text, { id, kind, distance, workout, primary = false }) {
+  const button = el("button", primary ? "label-btn is-primary" : "label-btn", text);
+  button.type = "button";
+  button.dataset.labelId = String(id);
+  if (kind) button.dataset.labelKind = kind;
+  if (distance) button.dataset.labelDistance = String(distance);
+  if (workout != null) button.dataset.labelWorkout = workout ? "1" : "0";
+  return button;
+}
+
+function raceLabelControls(activity) {
+  const wrap = el("div", "race-label");
+  const raceRow = el("div", "label-row");
+  const workoutRow = el("div", "label-row");
+  const status = activity.race_status;
+  const raceDistance = activity.race_distance_m || activity.distance_m
+    || (activity.distance_mi ? Number(activity.distance_mi) * 1609.344 : null);
+
+  if (status === "race") {
+    raceRow.append(el("span", "race-badge is-race", "Race"));
+    raceRow.append(labelButton("Not a race", { id: activity.id, kind: "not_race" }));
+  } else if (status === "suggested_race") {
+    raceRow.append(el("span", "race-badge is-suggested", "Suggested race"));
+    raceRow.append(labelButton("Confirm race", {
+      id: activity.id,
+      kind: "race",
+      distance: activity.race_distance_m,
+      primary: true,
+    }));
+    raceRow.append(labelButton("Not a race", { id: activity.id, kind: "not_race" }));
+  } else if (status === "not_race") {
+    raceRow.append(el("span", "race-badge", "Not a race"));
+    raceRow.append(labelButton("Mark as race", { id: activity.id, kind: "race", distance: raceDistance }));
+  } else {
+    raceRow.append(labelButton("Mark as race", { id: activity.id, kind: "race", distance: raceDistance }));
+  }
+
+  if (activity.workout_status === "suggested_workout") {
+    workoutRow.append(el("span", "race-badge is-suggested", "Suggested workout"));
+    workoutRow.append(labelButton("Confirm workout", { id: activity.id, workout: true, primary: true }));
+    workoutRow.append(labelButton("Not a workout", { id: activity.id, workout: false }));
+  } else if (activity.is_workout) {
+    workoutRow.append(el("span", "race-badge is-workout", "Workout"));
+    workoutRow.append(labelButton("Not a workout", { id: activity.id, workout: false }));
+  } else {
+    workoutRow.append(labelButton("Mark as workout", { id: activity.id, workout: true }));
+  }
+
+  wrap.append(raceRow, workoutRow);
+  return wrap;
+}
+
 function renderActivity(activity) {
   const section = el("section", "activity");
   section.dataset.id = String(activity.id);
   section.append(el("h3", null, activity.name || sportLabel(activity.sport_type)));
   section.append(el("p", "activity-meta", metaLine(activity)));
+  section.append(raceLabelControls(activity));
   if (activity.description) {
     const notes = el("div", "notes");
     notes.append(el("p", "notes-label", "Notes"));
@@ -455,6 +667,577 @@ function renderActivity(activity) {
   const detail = el("div", "splits");
   section.append(detail);
   return section;
+}
+
+function applyLabelPayload(activity, payload) {
+  activity.label = payload.label;
+  if (payload.race_status !== undefined) activity.race_status = payload.race_status;
+  if (payload.race_distance_m !== undefined) activity.race_distance_m = payload.race_distance_m;
+  if (payload.is_workout !== undefined) activity.is_workout = payload.is_workout;
+  if (payload.workout_status !== undefined) activity.workout_status = payload.workout_status;
+}
+
+async function saveLabel(activityId, kind, distance, workout) {
+  const body = {};
+  if (kind) body.kind = kind;
+  if (kind === "race" && distance) body.distance_m = Number(distance);
+  if (workout !== undefined && workout !== null) body.workout = Boolean(workout);
+  const payload = await getJson(`/api/activities/${activityId}/label`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (payload.thresholds) state.thresholds = payload.thresholds;
+  for (const data of state.months.values()) {
+    for (const week of data.weeks) {
+      for (const day of week.days) {
+        for (const activity of day.activities) {
+          if (activity.id !== activityId) continue;
+          applyLabelPayload(activity, payload);
+        }
+      }
+    }
+  }
+  if (state.selectedDate) {
+    const day = findDay(state.selectedDate);
+    if (day) renderPanel(day);
+  }
+  for (const key of state.order) rerenderMonth(key);
+  updateCalendarStrip();
+  updateCalendarFetchBar();
+  return payload;
+}
+
+function toggleMarkWorkouts() {
+  state.markWorkouts = !state.markWorkouts;
+  const button = document.getElementById("mark-workouts");
+  button.setAttribute("aria-pressed", state.markWorkouts ? "true" : "false");
+  button.textContent = state.markWorkouts ? "Done marking" : "Mark workouts";
+  document.body.classList.toggle("marking-workouts", state.markWorkouts);
+  if (state.markWorkouts) closePanel();
+  for (const key of state.order) rerenderMonth(key);
+  updateCalendarFetchBar();
+  showBanner(
+    state.markWorkouts
+      ? "Click a day to mark its runs as workouts (or unmark them)."
+      : "",
+    state.markWorkouts ? "ok" : null
+  );
+  if (!state.markWorkouts) refreshBanner();
+}
+
+async function toggleDayWorkouts(iso) {
+  const day = findDay(iso);
+  if (!day) return;
+  const runs = day.activities.filter((activity) => activity.id != null);
+  if (!runs.length) return;
+  const turnOn = !runs.every((activity) => activity.workout_status === "workout");
+  try {
+    for (const activity of runs) {
+      await saveLabel(activity.id, null, null, turnOn);
+    }
+  } catch (error) {
+    showBanner(error.message, "error");
+  }
+}
+
+function calendarFetchCandidates() {
+  const seen = new Set();
+  const candidates = [];
+  for (const data of state.months.values()) {
+    for (const week of data.weeks) {
+      for (const day of week.days) {
+        for (const activity of day.activities) {
+          if (activity.id == null || seen.has(activity.id)) continue;
+          seen.add(activity.id);
+          const important = activity.is_workout || activity.race_status === "race" || activity.race_status === "suggested_race";
+          if (!important) continue;
+          const needs = !activity.has_splits || !activity.has_laps;
+          if (!needs) continue;
+          candidates.push(activity);
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+function updateCalendarStrip() {
+  const strip = document.getElementById("calendar-strip");
+  if (!strip) return;
+  if (state.view !== "calendar" || !state.thresholds) {
+    strip.hidden = true;
+    strip.replaceChildren();
+    syncStickyOffset();
+    return;
+  }
+  const t = state.thresholds;
+  const unit = state.unit;
+  const lt1 = unit === "km" ? t.lt1_pace_min_per_km : t.lt1_pace_min_per_mi;
+  const lt2 = unit === "km" ? t.lt2_pace_min_per_km : t.lt2_pace_min_per_mi;
+  strip.hidden = false;
+  strip.replaceChildren();
+  strip.append(el("span", "strip-label", "Zones"));
+  strip.append(el("span", "zone-chip zone-easy", "Easy"));
+  strip.append(el("span", "zone-chip zone-golden", "Golden"));
+  strip.append(el("span", "zone-chip zone-above", "Above"));
+  strip.append(el(
+    "span",
+    "strip-meta",
+    `LT1 ${formatPace(lt1)}/${unit} · LT2 ${formatPace(lt2)}/${unit} · VDOT ${t.vdot}`
+  ));
+  syncStickyOffset();
+}
+
+function updateCalendarFetchBar() {
+  const bar = document.getElementById("calendar-fetch-bar");
+  if (!bar) return;
+  if (state.view !== "calendar") {
+    bar.hidden = true;
+    bar.replaceChildren();
+    syncStickyOffset();
+    return;
+  }
+  const candidates = calendarFetchCandidates();
+  if (!candidates.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    syncStickyOffset();
+    return;
+  }
+  bar.hidden = false;
+  bar.replaceChildren();
+  bar.append(el(
+    "p",
+    null,
+    `${candidates.length} race/workout ${candidates.length === 1 ? "session" : "sessions"} need splits or laps`
+  ));
+  const button = el("button", "fetch-laps", "Fetch detail");
+  button.type = "button";
+  button.dataset.calendarFetch = "1";
+  bar.append(button);
+  syncStickyOffset();
+}
+
+async function runCalendarDetailFetch() {
+  const candidates = calendarFetchCandidates();
+  const ids = candidates.map((activity) => activity.id);
+  if (!ids.length) return;
+  const button = document.querySelector("[data-calendar-fetch]");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Fetching…";
+  }
+  try {
+    const result = await getJson("/api/detail-fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activity_ids: ids, include_laps: true }),
+    });
+    const fetched = new Set((result.fetched || []).map((item) => item.id));
+    for (const data of state.months.values()) {
+      for (const week of data.weeks) {
+        for (const day of week.days) {
+          for (const activity of day.activities) {
+            if (!fetched.has(activity.id)) continue;
+            activity.has_splits = true;
+            activity.has_laps = true;
+          }
+        }
+      }
+    }
+    for (const key of state.order) {
+      const [year, month] = key.split("-").map(Number);
+      const fresh = await fetchMonth(year, month);
+      state.months.set(key, fresh);
+      rerenderMonth(key);
+    }
+    if (result.stopped_reason) {
+      showBanner(
+        result.fetched?.length
+          ? `Fetched ${result.fetched.length}, then stopped: ${result.stopped_reason}`
+          : result.stopped_reason,
+        result.completed ? "ok" : "warn"
+      );
+    } else {
+      showBanner(`Fetched detail for ${result.fetched.length} activities.`, "ok");
+    }
+    updateCalendarStrip();
+    updateCalendarFetchBar();
+  } catch (error) {
+    showBanner(error.message, "error");
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Fetch detail";
+    }
+  }
+}
+
+function pauseEarlierWatch() {
+  if (earlierObserver) {
+    earlierObserver.disconnect();
+    earlierObserver = null;
+  }
+}
+
+function scrollCalendarToDate(iso) {
+  if (!iso) return false;
+  const day = monthsEl.querySelector(`.day[data-date="${iso}"]`);
+  if (!day) return false;
+  day.scrollIntoView({ block: "center" });
+  return true;
+}
+
+function restoreCalendarView() {
+  // Prefer the end of the selected training window, then today / latest loaded day.
+  const trainingTo = document.getElementById("training-to")?.value;
+  const preferred = trainingTo || todayISO();
+  if (!scrollCalendarToDate(preferred)) {
+    const days = [...monthsEl.querySelectorAll(".day[data-date]")];
+    const latest = days.length ? days[days.length - 1].dataset.date : null;
+    if (!scrollCalendarToDate(todayISO()) && !scrollCalendarToDate(latest) && state.calendarAnchor) {
+      restoreAnchor(state.calendarAnchor);
+    }
+  }
+  updateVisibleMonth();
+  watchEarlier();
+}
+
+function setView(view) {
+  if (view === state.view) return;
+  if (state.view === "calendar" && view === "training") {
+    state.calendarAnchor = captureAnchor();
+    pauseEarlierWatch();
+    closePanel();
+  }
+  state.view = view;
+  document.getElementById("nav-calendar").setAttribute("aria-pressed", view === "calendar" ? "true" : "false");
+  document.getElementById("nav-training").setAttribute("aria-pressed", view === "training" ? "true" : "false");
+  document.getElementById("calendar").hidden = view !== "calendar";
+  document.getElementById("calendar-nav").hidden = view !== "calendar";
+  document.getElementById("training").hidden = view !== "training";
+  document.getElementById("training-nav").hidden = view !== "training";
+  if (view === "training") {
+    document.getElementById("calendar-strip").hidden = true;
+    document.getElementById("calendar-fetch-bar").hidden = true;
+    loadTraining();
+    return;
+  }
+  updateCalendarStrip();
+  updateCalendarFetchBar();
+  requestAnimationFrame(() => requestAnimationFrame(restoreCalendarView));
+}
+
+function formatThresholdPace(minPerUnit) {
+  return formatPace(minPerUnit);
+}
+
+function renderThresholdCard(data) {
+  const host = document.getElementById("threshold-card");
+  host.replaceChildren(el("h2", null, "Threshold estimate"));
+  if (!data.thresholds) {
+    host.append(el("p", "training-empty", "Confirm a race to estimate LT1, LT2, and the Golden Zone."));
+    return;
+  }
+  const t = data.thresholds;
+  const unit = state.unit;
+  const lt1 = unit === "km" ? t.lt1_pace_min_per_km : t.lt1_pace_min_per_mi;
+  const lt2 = unit === "km" ? t.lt2_pace_min_per_km : t.lt2_pace_min_per_mi;
+  const stats = el("div", "stat-row");
+  for (const [label, value, note] of [
+    ["LT1", `${formatThresholdPace(lt1)}/${unit}`, "Aerobic threshold"],
+    ["LT2", `${formatThresholdPace(lt2)}/${unit}`, "Lactate threshold"],
+    ["VDOT", String(t.vdot), `${Math.round(t.confidence * 100)}% confidence`],
+  ]) {
+    const card = el("div", "stat");
+    card.append(el("span", "stat-label", label));
+    card.append(el("strong", null, value));
+    card.append(el("span", "stat-note", note));
+    stats.append(card);
+  }
+  host.append(stats);
+  host.append(el(
+    "p",
+    "training-meta",
+    `Golden Zone ${formatThresholdPace(lt2)}–${formatThresholdPace(lt1)}/${unit}`
+  ));
+}
+
+function renderZoneCard(data) {
+  const host = document.getElementById("zone-card");
+  host.replaceChildren(el("h2", null, "Zone volume"));
+  if (!data.zones) {
+    host.append(el("p", "training-empty", "No zone summary until a race is confirmed."));
+    return;
+  }
+  const unit = state.unit === "km" ? "distance_km" : "distance_mi";
+  const suffix = state.unit;
+  const list = el("div", "zone-stats");
+  for (const [key, label] of [["easy", "Easy"], ["golden", "Golden"], ["above", "Above"]]) {
+    const bucket = data.zones[key];
+    const row = el("div", "zone-stat");
+    row.append(el("span", `zone-chip zone-${key}`, label));
+    row.append(el("strong", null, `${bucket[unit].toFixed(1)} ${suffix}`));
+    row.append(el("span", "training-meta", formatDuration(bucket.time_s) || "0:00"));
+    list.append(row);
+  }
+  host.append(list);
+  if (data.golden_share != null) {
+    host.append(el("p", "training-meta", `${Math.round(data.golden_share * 100)}% of distance in the Golden Zone`));
+  }
+  const counts = data.resolution_counts || {};
+  host.append(el(
+    "p",
+    "training-meta",
+    `${counts.laps || 0} from laps · ${counts.splits || 0} from splits · ${counts.average || 0} from average pace`
+  ));
+}
+
+function addZoneMiles(target, zones) {
+  for (const key of ["easy", "golden", "above"]) {
+    target[key].distance_mi += zones?.[key]?.distance_mi || 0;
+    target[key].distance_km += zones?.[key]?.distance_km || 0;
+  }
+}
+
+function emptyZoneMiles() {
+  return {
+    easy: { distance_mi: 0, distance_km: 0 },
+    golden: { distance_mi: 0, distance_km: 0 },
+    above: { distance_mi: 0, distance_km: 0 },
+  };
+}
+
+function sumSessionZones(sessions) {
+  const totals = emptyZoneMiles();
+  for (const session of sessions) addZoneMiles(totals, session.zones);
+  return totals;
+}
+
+function renderWeekSession(session) {
+  const row = el("div", "week-session");
+  const title = el("div", "week-session-title");
+  title.append(el("strong", null, session.name || "Run"));
+  if (session.is_workout) {
+    title.append(el(
+      "span",
+      `tag-badge ${session.workout_status === "suggested_workout" ? "is-suggested" : "is-workout"}`,
+      session.workout_status === "suggested_workout" ? "W?" : "W"
+    ));
+  }
+  if (session.race_status === "race") title.append(el("span", "tag-badge is-race", "R"));
+  else if (session.race_status === "suggested_race") title.append(el("span", "tag-badge is-suggested", "R?"));
+  row.append(title);
+  const bits = [];
+  if (session.distance_mi != null) bits.push(`${Number(session.distance_mi).toFixed(2)} mi`);
+  if (session.average_pace_min_per_mi > 0) bits.push(`${formatPace(session.average_pace_min_per_mi)}/mi`);
+  if (session.moving_time_s) bits.push(formatDuration(session.moving_time_s));
+  if (bits.length) row.append(el("p", "training-meta", bits.join(" · ")));
+  const legend = zoneLegend(session.zones);
+  if (legend) row.append(legend);
+  if (session.description) row.append(el("p", "week-session-notes", session.description));
+  return row;
+}
+
+function renderWeekDays(sessions) {
+  const details = el("div", "week-details");
+  const byDay = new Map();
+  for (const session of sessions) {
+    if (!byDay.has(session.date)) byDay.set(session.date, []);
+    byDay.get(session.date).push(session);
+  }
+  for (const [date, daySessions] of byDay) {
+    const day = el("div", "week-day");
+    const head = el("div", "week-day-head");
+    head.append(el("strong", null, longDate(date)));
+    const legend = zoneLegend(sumSessionZones(daySessions));
+    if (legend) head.append(legend);
+    day.append(head);
+    for (const session of daySessions) day.append(renderWeekSession(session));
+    details.append(day);
+  }
+  return details;
+}
+
+function renderWeeksCard(data) {
+  const host = document.getElementById("weeks-card");
+  host.replaceChildren(el("h2", null, "By week"));
+  if (!data.weeks?.length || !data.thresholds) {
+    host.append(el("p", "training-empty", "Week breakdown appears after thresholds are set."));
+    return;
+  }
+  const unit = state.unit === "km" ? "distance_km" : "distance_mi";
+  for (const week of data.weeks) {
+    const expanded = state.expandedWeeks.has(week.week_start);
+    const row = el("div", `week-row${expanded ? " is-expanded" : ""}`);
+    const toggle = el("button", "week-toggle");
+    toggle.type = "button";
+    toggle.dataset.weekToggle = week.week_start;
+    toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    const heading = el("div", "week-toggle-main");
+    heading.append(el("strong", null, longDate(week.week_start)));
+    const total = (week.zones.easy[unit] + week.zones.golden[unit] + week.zones.above[unit]).toFixed(1);
+    const count = week.sessions?.length || week.activity_count || 0;
+    heading.append(el(
+      "span",
+      "training-meta",
+      `${total} ${state.unit} · ${count} ${count === 1 ? "run" : "runs"}`
+    ));
+    toggle.append(heading);
+    const legend = zoneLegend({
+      easy: week.zones.easy,
+      golden: week.zones.golden,
+      above: week.zones.above,
+    });
+    if (legend) toggle.append(legend);
+    toggle.append(el("span", "week-chevron", expanded ? "Hide" : "Show"));
+    row.append(toggle);
+    if (expanded) {
+      const details = el("div", "week-details");
+      const sessions = week.sessions || [];
+      if (!sessions.length) {
+        details.append(el("p", "training-empty", "No runs in this week."));
+      } else {
+        details.append(renderWeekDays(sessions));
+      }
+      row.append(details);
+    }
+    host.append(row);
+  }
+}
+
+function renderRacesCard(data) {
+  const host = document.getElementById("races-card");
+  host.replaceChildren(el("h2", null, "Races in range"));
+  if (!data.races?.length) {
+    host.append(el("p", "training-empty", "No suggested or confirmed races in this range."));
+    return;
+  }
+  for (const race of data.races) {
+    const row = el("div", "race-row");
+    row.append(el("strong", null, race.name || `Activity ${race.id}`));
+    row.append(el("span", "training-meta", `${race.date}${race.race_status === "race" ? " · confirmed" : " · suggested"}`));
+    if (race.race_status === "suggested_race") {
+      const actions = el("div", "label-row");
+      actions.append(labelButton("Confirm race", {
+        id: race.id,
+        kind: "race",
+        distance: race.race_distance_m,
+        primary: true,
+      }));
+      actions.append(labelButton("Not a race", { id: race.id, kind: "not_race" }));
+      row.append(actions);
+    }
+    host.append(row);
+  }
+}
+
+function renderFetchCard(data) {
+  const host = document.getElementById("fetch-card");
+  host.replaceChildren(el("h2", null, "Fetch workout detail"));
+  host.append(el(
+    "p",
+    "training-meta",
+    data.request_cost_hint || "About 1 request per activity for splits, plus 1 for laps."
+  ));
+  const actions = el("div", "fetch-actions");
+  for (const [mode, label] of [["all", "Select all"], ["races", "Select races"], ["workouts", "Select workouts"], ["clear", "Clear"]]) {
+    const button = el("button", "label-btn", label);
+    button.type = "button";
+    button.dataset.fetchSelect = mode;
+    actions.append(button);
+  }
+  const run = el("button", "fetch-laps", "Fetch selected");
+  run.type = "button";
+  run.dataset.runFetch = "1";
+  run.disabled = state.fetchSelection.size === 0;
+  actions.append(run);
+  host.append(actions);
+  const list = el("div", "fetch-list");
+  for (const item of data.fetch_candidates || []) {
+    const row = el("label", "fetch-row");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.dataset.fetchId = String(item.id);
+    box.checked = state.fetchSelection.has(item.id);
+    row.append(box);
+    const tags = [];
+    if (item.race_status) tags.push(item.race_status.replace("_", " "));
+    if (item.is_workout) tags.push("workout");
+    if (!item.has_splits) tags.push("needs splits");
+    if (!item.has_laps) tags.push("needs laps");
+    row.append(el("span", null, `${item.date} · ${item.name || item.id}`));
+    row.append(el("span", "training-meta", tags.join(" · ")));
+    list.append(row);
+  }
+  if (!(data.fetch_candidates || []).length) {
+    host.append(el("p", "training-empty", "Races and workouts in range already have cached detail."));
+  } else {
+    host.append(list);
+  }
+}
+
+function renderTraining(data) {
+  state.training = data;
+  renderThresholdCard(data);
+  renderZoneCard(data);
+  renderWeeksCard(data);
+  renderRacesCard(data);
+  renderFetchCard(data);
+}
+
+async function loadTraining({ keepSelection = false } = {}) {
+  const fromInput = document.getElementById("training-from");
+  const toInput = document.getElementById("training-to");
+  const params = new URLSearchParams();
+  if (fromInput.value) params.set("from", fromInput.value);
+  if (toInput.value) params.set("to", toInput.value);
+  const data = await getJson(`/api/training-summary?${params}`);
+  if (!fromInput.value) fromInput.value = data.from;
+  if (!toInput.value) toInput.value = data.to;
+  fromInput.min = data.earliest_date || "";
+  fromInput.max = data.latest_date || "";
+  toInput.min = data.earliest_date || "";
+  toInput.max = data.latest_date || "";
+  if (data.thresholds) state.thresholds = data.thresholds;
+  if (!keepSelection) state.fetchSelection = new Set((data.fetch_candidates || []).map((item) => item.id));
+  renderTraining(data);
+  for (const key of state.order) rerenderMonth(key);
+}
+
+async function runDetailFetch() {
+  const ids = [...state.fetchSelection];
+  if (!ids.length) return;
+  const button = document.querySelector("[data-run-fetch]");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Fetching…";
+  }
+  try {
+    const result = await getJson("/api/detail-fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activity_ids: ids, include_laps: true }),
+    });
+    for (const item of result.fetched || []) state.fetchSelection.delete(item.id);
+    if (result.stopped_reason) {
+      showBanner(
+        result.fetched?.length
+          ? `Fetched ${result.fetched.length}, then stopped: ${result.stopped_reason}`
+          : result.stopped_reason,
+        result.completed ? "ok" : "warn"
+      );
+    } else {
+      showBanner(`Fetched detail for ${result.fetched.length} activities.`, "ok");
+    }
+    await loadTraining({ keepSelection: true });
+  } catch (error) {
+    showBanner(error.message, "error");
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Fetch selected";
+    }
+  }
 }
 
 function formatElev(split) {
@@ -674,6 +1457,8 @@ function setUnit(unit) {
   document.getElementById("unit-mi").setAttribute("aria-pressed", unit === "mi" ? "true" : "false");
   document.getElementById("unit-km").setAttribute("aria-pressed", unit === "km" ? "true" : "false");
   renderOpenDetails();
+  if (state.view === "training" && state.training) renderTraining(state.training);
+  if (state.view === "calendar") updateCalendarStrip();
 }
 
 function setDetail(detail) {
@@ -719,6 +1504,8 @@ async function loadInitial() {
   for (const key of state.order) monthsEl.append(renderMonth(state.months.get(key)));
   syncStickyOffset();
   refreshBanner();
+  updateCalendarStrip();
+  updateCalendarFetchBar();
   updateVisibleMonth();
   requestAnimationFrame(() => {
     document.querySelector(".day.is-today")?.scrollIntoView({ block: "center" });
@@ -733,7 +1520,7 @@ function earlierStillVisible() {
 }
 
 async function loadEarlier() {
-  if (state.loadingEarlier || !state.order.length) return;
+  if (state.view !== "calendar" || state.loadingEarlier || !state.order.length) return;
   const [year, month] = state.order[0].split("-").map(Number);
   const prev = new Date(year, month - 2, 1);
   const prevYear = prev.getFullYear();
@@ -759,6 +1546,7 @@ async function loadEarlier() {
     state.loadingEarlier = false;
     earlierEl.classList.remove("is-loading");
     earlierEl.textContent = "";
+    updateCalendarFetchBar();
     updateVisibleMonth();
     if (earlierStillVisible()) loadEarlier();
   }
@@ -785,6 +1573,8 @@ async function refreshLoadedMonths() {
   restoreAnchor(anchor);
   refreshBanner();
   refreshPanel();
+  updateCalendarStrip();
+  updateCalendarFetchBar();
   updateVisibleMonth();
 }
 

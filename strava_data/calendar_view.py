@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 METERS_PER_MILE = 1609.344
 
@@ -37,14 +37,19 @@ def _miles(row: dict[str, Any]) -> float | None:
     return None
 
 
-def _public_activity(row: dict[str, Any]) -> dict[str, Any]:
-    return {
+def _public_activity(
+    row: dict[str, Any],
+    *,
+    label_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = {
         "id": row.get("id"),
         "name": row.get("name"),
         "description": row.get("description"),
         "sport_type": row.get("sport_type") or row.get("type"),
         "start_date_local": row.get("start_date_local"),
         "distance_mi": _miles(row),
+        "distance_m": row.get("distance_m"),
         "moving_time_s": row.get("moving_time_s"),
         "elapsed_time_s": row.get("elapsed_time_s"),
         "average_pace_min_per_mi": row.get("average_pace_min_per_mi"),
@@ -52,6 +57,9 @@ def _public_activity(row: dict[str, Any]) -> dict[str, Any]:
         "total_elevation_gain_ft": row.get("total_elevation_gain_ft"),
         "strava_activity_url": row.get("strava_activity_url"),
     }
+    if label_info:
+        payload.update(label_info)
+    return payload
 
 
 def archive_span(rows: list[dict[str, Any]]) -> tuple[str | None, str | None]:
@@ -75,7 +83,16 @@ def month_grid(year: int, month: int) -> tuple[date, date]:
     return start, end
 
 
-def build_month(rows: list[dict[str, Any]], year: int, month: int) -> dict[str, Any]:
+def build_month(
+    rows: list[dict[str, Any]],
+    year: int,
+    month: int,
+    *,
+    label_annotator: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    thresholds: dict[str, Any] | None = None,
+    cache_lookup: Callable[[int], dict[str, Any] | None] | None = None,
+    cache_status: Callable[[int], dict[str, bool]] | None = None,
+) -> dict[str, Any]:
     """
     Weeks covering ``month``, Monday through Sunday.
 
@@ -90,7 +107,11 @@ def build_month(rows: list[dict[str, Any]], year: int, month: int) -> dict[str, 
         day = activity_local_date(row)
         if day is None or day < start or day > end:
             continue
-        by_day.setdefault(day, []).append(_public_activity(row))
+        label_info = label_annotator(row) if label_annotator else {}
+        activity_id = row.get("id")
+        if cache_status is not None and activity_id is not None:
+            label_info = {**(label_info or {}), **cache_status(int(activity_id))}
+        by_day.setdefault(day, []).append(_public_activity(row, label_info=label_info or None))
 
     for activities in by_day.values():
         activities.sort(key=lambda activity: activity.get("start_date_local") or "")
@@ -122,10 +143,19 @@ def build_month(rows: list[dict[str, Any]], year: int, month: int) -> dict[str, 
                     "activities": activities,
                 }
             )
+        from strava_data.zone_summary import week_zone_totals
+
+        zone_totals = week_zone_totals(
+            rows,
+            week_start=cursor,
+            thresholds=thresholds,
+            cache_lookup=cache_lookup,
+        )
         weeks.append(
             {
                 "week_start": cursor.isoformat(),
                 "total_miles": week_miles,
+                "zone_totals": zone_totals,
                 "days": days,
             }
         )

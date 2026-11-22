@@ -17,11 +17,19 @@ On the first API run (no `STRAVA_REFRESH_TOKEN` in `.env` yet), the sync prints 
 
 A local page lays the archive out as a Monday–Sunday calendar. Each day shows the session, mileage, and notes (the Strava description). Open a day to load its mile splits. **Laps** fetches the watch laps for that activity only; a full lap backfill is one Strava request per activity, so historic laps stay on demand. Both are cached in `data/splits/`.
 
+Confirm races (suggested from names like `5k` / `10k` / `Half`) to estimate LT1, LT2, and the Golden Zone from a PaceForge-style VDOT blend. The calendar shows zone chips in week gutters and month headings once thresholds exist. Use **Mark workouts** to tap days and flag sessions, then **Fetch detail** on the calendar bar (or the Training tab) to pull splits/laps for those races and workouts without auto-backfilling the whole archive. Labels live in `data/labels.json`.
+
 ```powershell
 python serve_calendar.py
 ```
 
-Then open http://127.0.0.1:5000. Use **Connect Strava** once. After that the page refreshes from the API every 15 minutes: new activities, late uploads from the last two days, and description edits in that window about twice a day. A Strava rate limit pauses the sync; the next pass continues where it stopped. The server listens on `127.0.0.1` only.
+While editing the app, use the reload launcher so Python and `webapp/static` changes restart the server:
+
+```powershell
+python serve_calendar_dev.py
+```
+
+(`python serve_calendar.py --reload` or `STRAVA_RELOAD=1` do the same.) Then open http://127.0.0.1:5000. Use **Connect Strava** once. After that the page refreshes from the API every 15 minutes: new activities, late uploads from the last two days, and description edits in that window about twice a day. A Strava rate limit pauses the sync; the next pass continues where it stopped. The server listens on `127.0.0.1` only.
 
 It reads and updates `data/activities.jsonl`, the same file as the Excel export. A bulk-import archive is picked up as-is. `STRAVA_SYNC_INTERVAL_MINUTES` (minimum 5) and `STRAVA_SYNC_LOOKBACK_DAYS` change the schedule. The Strava app's redirect URL has to stay `http://127.0.0.1:5000/authorization`, so leave the server on port 5000.
 
