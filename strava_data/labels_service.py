@@ -181,6 +181,7 @@ class LabelsService:
                     "name": row.get("name"),
                     "distance_m": float(distance_m),
                     "moving_time_s": float(moving),
+                    "elapsed_time_s": row.get("elapsed_time_s"),
                     "start_date_local": row.get("start_date_local"),
                     "start_date": row.get("start_date"),
                 }

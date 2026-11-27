@@ -60,6 +60,73 @@ class TrainingSummaryTests(unittest.TestCase):
             first = next(item for item in summary["weeks"] if item["week_start"] == "2026-10-26")
             self.assertEqual(first["sessions"][0]["name"], "City 5k")
 
+    def test_january_run_uses_the_january_threshold(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            labels = LabelsService(str(Path(td) / "labels.json"))
+            rows = [
+                {
+                    "id": 1,
+                    "name": "Winter 5k",
+                    "sport_type": "Run",
+                    "start_date_local": "2026-01-10T08:00:00",
+                    "distance_m": 5000,
+                    "distance_mi": 3.1,
+                    "moving_time_s": 26 * 60,
+                },
+                {
+                    "id": 2,
+                    "name": "Fall 5k",
+                    "sport_type": "Run",
+                    "start_date_local": "2026-11-01T08:00:00",
+                    "distance_m": 5000,
+                    "distance_mi": 3.1,
+                    "moving_time_s": 20 * 60,
+                },
+                {
+                    "id": 3,
+                    "name": "January easy",
+                    "sport_type": "Run",
+                    "start_date_local": "2026-01-15T08:00:00",
+                    "distance_mi": 5.0,
+                    "moving_time_s": 8 * 60 * 5,
+                    "average_pace_min_per_mi": 8.0,
+                },
+                {
+                    "id": 4,
+                    "name": "November easy",
+                    "sport_type": "Run",
+                    "start_date_local": "2026-11-05T08:00:00",
+                    "distance_mi": 5.0,
+                    "moving_time_s": 8 * 60 * 5,
+                    "average_pace_min_per_mi": 8.0,
+                },
+            ]
+            labels.set_label(1, kind="race", distance_m=5000)
+            labels.set_label(2, kind="race", distance_m=5000)
+            summary = build_training_summary(
+                rows,
+                labels,
+                start=date(2026, 1, 1),
+                end=date(2026, 11, 11),
+            )
+            january = next(
+                session
+                for week in summary["weeks"]
+                for session in week["sessions"]
+                if session["name"] == "January easy"
+            )
+            november = next(
+                session
+                for week in summary["weeks"]
+                for session in week["sessions"]
+                if session["name"] == "November easy"
+            )
+            self.assertGreater(january["zones"]["above"]["distance_mi"], january["zones"]["easy"]["distance_mi"])
+            self.assertGreater(november["zones"]["easy"]["distance_mi"], november["zones"]["above"]["distance_mi"])
+
     def test_fetch_stops_on_quota(self) -> None:
         calls: list[int] = []
 

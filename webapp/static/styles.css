@@ -174,6 +174,8 @@ a:focus-visible {
 .zone-easy.zone-chip { background: #dce8e0; color: #2f5d3c; }
 .zone-chip.zone-golden,
 .zone-golden.zone-chip { background: #f4e5b5; color: #7a5a00; }
+.zone-chip.zone-middle,
+.zone-middle.zone-chip { background: #d9e4f2; color: #2c4a6e; }
 .zone-chip.zone-above,
 .zone-above.zone-chip { background: var(--accent-soft); color: var(--accent); }
 
@@ -405,8 +407,30 @@ body.marking-workouts .day:not(.is-empty) {
 .zone-slice { min-width: 2px; }
 
 .zone-easy { background: #7ea58a; }
+.zone-middle { background: #6e8eae; }
 .zone-golden { background: #d4a017; }
 .zone-above { background: var(--accent); }
+
+.zone-plot-wrap { display: grid; gap: 0.35rem; }
+.zone-plot { width: 100%; height: auto; }
+.zone-tick { stroke: rgba(20, 24, 22, 0.45); stroke-width: 1; }
+.zone-tick-label { fill: var(--muted); font-size: 11px; }
+.zone-mark { fill: #fff; stroke-width: 2; }
+.zone-mark.zone-easy { stroke: #2f5d3c; }
+.zone-mark.zone-middle { stroke: #2c4a6e; }
+.zone-mark.zone-golden { stroke: #7a5a00; }
+.zone-mark.zone-above { stroke: var(--accent); }
+.zone-mark.is-workout { fill: currentColor; }
+.zone-mark.is-workout.zone-easy { color: #2f5d3c; }
+.zone-mark.is-workout.zone-middle { color: #2c4a6e; }
+.zone-mark.is-workout.zone-golden { color: #7a5a00; }
+.zone-mark.is-workout.zone-above { color: var(--accent); }
+
+.race-roles { list-style: none; display: grid; gap: 0.35rem; margin: 0.8rem 0 0; padding: 0; }
+.race-role { display: flex; flex-wrap: wrap; gap: 0.35rem 0.8rem; align-items: baseline; font-size: 0.92rem; }
+.race-role span { color: var(--muted); }
+.training-controls .zone-model { margin-left: auto; }
+.calendar-strip .zone-model { margin-left: auto; }
 
 .day,
 .gutter { border-right: 1px solid var(--line); }

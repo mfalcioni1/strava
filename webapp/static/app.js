@@ -32,6 +32,21 @@ const state = {
   calendarAnchor: null,
   markWorkouts: false,
   expandedWeeks: new Set(),
+  zoneModel: localStorage.getItem("zone-model") === "bakken" ? "bakken" : "physiological",
+};
+
+const ZONE_MODELS = {
+  physiological: ["easy", "golden", "above"],
+  bakken: ["easy", "middle", "golden", "above"],
+};
+const ZONE_SHORT = { easy: "E", middle: "M", golden: "G", above: "A" };
+const ZONE_NAME = { easy: "Easy", middle: "Middle", golden: "Golden", above: "Above" };
+const ROLE_NAME = {
+  used: "Used",
+  held: "Held",
+  ignored: "Not maximal",
+  decayed: "Decayed",
+  replaced: "Replaced",
 };
 
 const splitsById = new Map();
@@ -50,6 +65,12 @@ document.getElementById("mark-workouts").addEventListener("click", toggleMarkWor
 document.getElementById("nav-calendar").addEventListener("click", () => setView("calendar"));
 document.getElementById("nav-training").addEventListener("click", () => setView("training"));
 document.getElementById("training-apply").addEventListener("click", () => loadTraining());
+document.addEventListener("click", (event) => {
+  const button = event.target.closest?.("[data-zone-model]");
+  if (!button || button.getAttribute("aria-pressed") === "true") return;
+  setZoneModel(button.dataset.zoneModel);
+});
+syncZoneModelButtons();
 document.getElementById("calendar-fetch-bar").addEventListener("click", (event) => {
   const button = event.target.closest("[data-calendar-fetch]");
   if (!button || button.disabled) return;
@@ -417,25 +438,69 @@ function renderDay(day) {
   return node;
 }
 
+function zoneKeys() {
+  return ZONE_MODELS[state.zoneModel] || ZONE_MODELS.physiological;
+}
+
+function modelZones(source) {
+  if (!source) return null;
+  const model = source.models?.[state.zoneModel];
+  if (model?.zones) return model.zones;
+  if (model && (model.easy || model.golden || model.middle)) return model;
+  return source.zones || source;
+}
+
+function modelLabel(session) {
+  return session?.models?.[state.zoneModel]?.label || null;
+}
+
+function syncZoneModelButtons() {
+  for (const button of document.querySelectorAll("[data-zone-model]")) {
+    button.setAttribute("aria-pressed", button.dataset.zoneModel === state.zoneModel ? "true" : "false");
+  }
+}
+
+function setZoneModel(model) {
+  state.zoneModel = model === "bakken" ? "bakken" : "physiological";
+  localStorage.setItem("zone-model", state.zoneModel);
+  syncZoneModelButtons();
+  for (const key of state.order) rerenderMonth(key);
+  updateCalendarStrip();
+  if (state.view === "training" && state.training) renderTraining(state.training);
+}
+
+function zoneModelControl() {
+  const group = el("div", "unit-toggle zone-model");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Zone definition");
+  for (const [id, label] of [["physiological", "LT1 to LT2"], ["bakken", "Bakken"]]) {
+    const button = el("button", null, label);
+    button.type = "button";
+    button.dataset.zoneModel = id;
+    button.setAttribute("aria-pressed", state.zoneModel === id ? "true" : "false");
+    group.append(button);
+  }
+  return group;
+}
+
 function zoneMiles(zoneTotals) {
-  return {
-    easy: zoneTotals?.easy?.distance_mi || 0,
-    golden: zoneTotals?.golden?.distance_mi || 0,
-    above: zoneTotals?.above?.distance_mi || 0,
-  };
+  const zones = modelZones(zoneTotals);
+  const miles = {};
+  for (const key of zoneKeys()) miles[key] = zones?.[key]?.distance_mi || 0;
+  return miles;
 }
 
 function zoneBar(zoneTotals) {
   if (!state.thresholds || !zoneTotals) return null;
-  const { easy, golden, above } = zoneMiles(zoneTotals);
-  const total = easy + golden + above;
+  const miles = zoneMiles(zoneTotals);
+  const total = zoneKeys().reduce((sum, key) => sum + miles[key], 0);
   if (total < 0.01) return null;
   const bar = el("div", "zone-bar");
-  bar.title = `Easy ${easy.toFixed(1)} · Golden ${golden.toFixed(1)} · Above ${above.toFixed(1)} mi`;
-  for (const [key, value] of [["easy", easy], ["golden", golden], ["above", above]]) {
-    if (value < 0.01) continue;
+  bar.title = zoneKeys().map((key) => `${ZONE_NAME[key]} ${miles[key].toFixed(1)}`).join(" · ");
+  for (const key of zoneKeys()) {
+    if (miles[key] < 0.01) continue;
     const slice = el("span", `zone-slice zone-${key}`);
-    slice.style.flexGrow = String(value);
+    slice.style.flexGrow = String(miles[key]);
     bar.append(slice);
   }
   return bar;
@@ -443,28 +508,26 @@ function zoneBar(zoneTotals) {
 
 function zoneLegend(zoneTotals) {
   if (!state.thresholds || !zoneTotals) return null;
-  const { easy, golden, above } = zoneMiles(zoneTotals);
-  if (easy + golden + above < 0.01) return null;
+  const miles = zoneMiles(zoneTotals);
+  const total = zoneKeys().reduce((sum, key) => sum + miles[key], 0);
+  if (total < 0.01) return null;
   const legend = el("div", "zone-legend");
-  legend.append(el("span", "zone-chip zone-easy", `E ${easy.toFixed(1)}`));
-  legend.append(el("span", "zone-chip zone-golden", `G ${golden.toFixed(1)}`));
-  legend.append(el("span", "zone-chip zone-above", `A ${above.toFixed(1)}`));
+  for (const key of zoneKeys()) {
+    legend.append(el("span", `zone-chip zone-${key}`, `${ZONE_SHORT[key]} ${miles[key].toFixed(1)}`));
+  }
   return legend;
 }
 
 function sumZoneTotals(weeks) {
-  const totals = { easy: 0, golden: 0, above: 0 };
+  const totals = {};
+  for (const key of zoneKeys()) totals[key] = 0;
   for (const week of weeks) {
     const miles = zoneMiles(week.zone_totals);
-    totals.easy += miles.easy;
-    totals.golden += miles.golden;
-    totals.above += miles.above;
+    for (const key of zoneKeys()) totals[key] += miles[key];
   }
-  return {
-    easy: { distance_mi: totals.easy },
-    golden: { distance_mi: totals.golden },
-    above: { distance_mi: totals.above },
-  };
+  const zones = {};
+  for (const key of zoneKeys()) zones[key] = { distance_mi: totals[key] };
+  return zones;
 }
 
 function renderWeek(week) {
@@ -778,14 +841,12 @@ function updateCalendarStrip() {
   strip.hidden = false;
   strip.replaceChildren();
   strip.append(el("span", "strip-label", "Zones"));
-  strip.append(el("span", "zone-chip zone-easy", "Easy"));
-  strip.append(el("span", "zone-chip zone-golden", "Golden"));
-  strip.append(el("span", "zone-chip zone-above", "Above"));
-  strip.append(el(
-    "span",
-    "strip-meta",
-    `LT1 ${formatPace(lt1)}/${unit} · LT2 ${formatPace(lt2)}/${unit} · VDOT ${t.vdot}`
-  ));
+  for (const key of zoneKeys()) strip.append(el("span", `zone-chip zone-${key}`, ZONE_NAME[key]));
+  const meta = state.zoneModel === "bakken" && t.models?.bakken
+    ? `Easy > ${formatPace(unit === "km" ? t.models.bakken.bounds.at(-1).pace_min_per_km : t.models.bakken.bounds.at(-1).pace_min_per_mi)}/${unit} · Golden ${formatPace(unit === "km" ? t.models.bakken.bounds[1].pace_min_per_km : t.models.bakken.bounds[1].pace_min_per_mi)}–${formatPace(lt2)} · VDOT ${t.vdot}`
+    : `LT1 ${formatPace(lt1)}/${unit} · LT2 ${formatPace(lt2)}/${unit} · VDOT ${t.vdot}`;
+  strip.append(el("span", "strip-meta", meta));
+  strip.append(zoneModelControl());
   syncStickyOffset();
 }
 
@@ -956,11 +1017,136 @@ function renderThresholdCard(data) {
     stats.append(card);
   }
   host.append(stats);
-  host.append(el(
-    "p",
-    "training-meta",
-    `Golden Zone ${formatThresholdPace(lt2)}–${formatThresholdPace(lt1)}/${unit}`
-  ));
+  const golden = state.zoneModel === "bakken" && t.models?.bakken
+    ? `${formatThresholdPace(unit === "km" ? t.models.bakken.bounds[1].pace_min_per_km : t.models.bakken.bounds[1].pace_min_per_mi)}–${formatThresholdPace(lt2)}`
+    : `${formatThresholdPace(lt2)}–${formatThresholdPace(lt1)}`;
+  host.append(el("p", "training-meta", `Golden Zone ${golden}/${unit}`));
+  const races = t.races_used || [];
+  if (races.length) {
+    const list = el("ul", "race-roles");
+    for (const race of races) {
+      const item = el("li", `race-role is-${race.role || "used"}`);
+      item.append(el("strong", null, race.name || "Race"));
+      item.append(el(
+        "span",
+        null,
+        `${race.date || "Undated"} · VDOT ${race.vdot} · ${ROLE_NAME[race.role] || race.role || "Used"}`
+      ));
+      list.append(item);
+    }
+    host.append(list);
+  }
+}
+
+function paceInUnit(minPerMi) {
+  if (!Number.isFinite(minPerMi)) return null;
+  return state.unit === "km" ? minPerMi * 1000 / 1609.344 : minPerMi;
+}
+
+function renderZonePlot(data) {
+  const header = data.thresholds;
+  const model = header?.models?.[state.zoneModel];
+  if (!model?.bounds?.length) return null;
+  const bounds = model.bounds.map((bound) => ({
+    ...bound,
+    pace: state.unit === "km" ? bound.pace_min_per_km : bound.pace_min_per_mi,
+  }));
+  const lt2 = state.unit === "km" ? header.lt2_pace_min_per_km : header.lt2_pace_min_per_mi;
+  const capture = paceInUnit(10 / 60);
+  const slowEdge = bounds[bounds.length - 1].pace;
+  const minPace = lt2 - paceInUnit(45 / 60);
+  const maxPace = slowEdge + paceInUnit(90 / 60);
+  const width = 640;
+  const height = 176;
+  const pad = 18;
+  const xOf = (pace) => pad + ((maxPace - pace) / (maxPace - minPace)) * (width - pad * 2);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("class", "zone-plot");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Zone bands and where this period's runs sit");
+  const colors = { easy: "#7ea58a", middle: "#6e8eae", golden: "#d4a017", above: "#e3490f" };
+
+  function rect(slowPace, fastPace, fill, extraClass) {
+    const left = xOf(slowPace);
+    const right = xOf(fastPace);
+    const node = document.createElementNS(svg.namespaceURI, "rect");
+    node.setAttribute("x", String(Math.min(left, right)));
+    node.setAttribute("y", "36");
+    node.setAttribute("width", String(Math.max(1, Math.abs(right - left))));
+    node.setAttribute("height", "58");
+    node.setAttribute("fill", fill);
+    if (extraClass) node.setAttribute("class", extraClass);
+    svg.append(node);
+  }
+
+  const slowToFast = [...bounds].reverse();
+  rect(maxPace, slowToFast[0].pace, colors[slowToFast[0].slower]);
+  for (let index = 0; index < slowToFast.length; index += 1) {
+    const bound = slowToFast[index];
+    const next = index + 1 < slowToFast.length ? slowToFast[index + 1].pace : minPace;
+    rect(bound.pace, next, colors[bound.faster]);
+  }
+  slowToFast.forEach((bound, index) => {
+    const id = `shoulder-${index}`;
+    const gradient = document.createElementNS(svg.namespaceURI, "linearGradient");
+    gradient.setAttribute("id", id);
+    gradient.setAttribute("x1", "0");
+    gradient.setAttribute("x2", "1");
+    for (const [offset, zone] of [["0%", bound.slower], ["100%", bound.faster]]) {
+      const stop = document.createElementNS(svg.namespaceURI, "stop");
+      stop.setAttribute("offset", offset);
+      stop.setAttribute("stop-color", colors[zone]);
+      gradient.append(stop);
+    }
+    svg.prepend(gradient);
+    const node = document.createElementNS(svg.namespaceURI, "rect");
+    const left = xOf(bound.pace + capture);
+    const right = xOf(bound.pace - capture);
+    node.setAttribute("x", String(Math.min(left, right)));
+    node.setAttribute("y", "36");
+    node.setAttribute("width", String(Math.max(1, Math.abs(right - left))));
+    node.setAttribute("height", "58");
+    node.setAttribute("fill", `url(#${id})`);
+    svg.append(node);
+    const tick = document.createElementNS(svg.namespaceURI, "line");
+    tick.setAttribute("x1", String(xOf(bound.pace)));
+    tick.setAttribute("x2", String(xOf(bound.pace)));
+    tick.setAttribute("y1", "30");
+    tick.setAttribute("y2", "100");
+    tick.setAttribute("class", "zone-tick");
+    svg.append(tick);
+    const label = document.createElementNS(svg.namespaceURI, "text");
+    label.setAttribute("x", String(xOf(bound.pace)));
+    label.setAttribute("y", "22");
+    label.setAttribute("text-anchor", "middle");
+    label.setAttribute("class", "zone-tick-label");
+    label.textContent = `${ZONE_NAME[bound.slower]} ${formatPace(bound.pace)}`;
+    svg.append(label);
+  });
+
+  const efforts = data.efforts || [];
+  for (const effort of efforts) {
+    const pace = paceInUnit(effort.pace_min_per_mi);
+    if (!Number.isFinite(pace)) continue;
+    const zone = effort.models?.[state.zoneModel];
+    const mark = document.createElementNS(svg.namespaceURI, "circle");
+    mark.setAttribute("cx", String(xOf(pace)));
+    mark.setAttribute("cy", "65");
+    mark.setAttribute("r", effort.is_workout ? "5.5" : "3.5");
+    mark.setAttribute("class", `zone-mark${effort.is_workout ? " is-workout" : ""} zone-${zone || "easy"}`);
+    const title = document.createElementNS(svg.namespaceURI, "title");
+    title.textContent = `${effort.name || "Run"} · ${formatPace(pace)}/${state.unit}`;
+    mark.append(title);
+    svg.append(mark);
+  }
+  const wrap = el("div", "zone-plot-wrap");
+  wrap.append(svg);
+  const start = data.thresholds_start;
+  if (start && Math.abs(start.lt2_pace_min_per_mi - header.lt2_pace_min_per_mi) > 10 / 60) {
+    wrap.append(el("p", "training-meta", "Bands are the paces at the end of this window."));
+  }
+  return wrap;
 }
 
 function renderZoneCard(data) {
@@ -970,20 +1156,27 @@ function renderZoneCard(data) {
     host.append(el("p", "training-empty", "No zone summary until a race is confirmed."));
     return;
   }
+  const plot = renderZonePlot(data);
+  if (plot) host.append(plot);
+  const zones = modelZones(data);
   const unit = state.unit === "km" ? "distance_km" : "distance_mi";
   const suffix = state.unit;
   const list = el("div", "zone-stats");
-  for (const [key, label] of [["easy", "Easy"], ["golden", "Golden"], ["above", "Above"]]) {
-    const bucket = data.zones[key];
+  let total = 0;
+  let golden = 0;
+  for (const key of zoneKeys()) {
+    const bucket = zones[key] || { distance_mi: 0, distance_km: 0, time_s: 0 };
+    total += bucket[unit] || 0;
+    if (key === "golden") golden = bucket[unit] || 0;
     const row = el("div", "zone-stat");
-    row.append(el("span", `zone-chip zone-${key}`, label));
-    row.append(el("strong", null, `${bucket[unit].toFixed(1)} ${suffix}`));
+    row.append(el("span", `zone-chip zone-${key}`, ZONE_NAME[key]));
+    row.append(el("strong", null, `${(bucket[unit] || 0).toFixed(1)} ${suffix}`));
     row.append(el("span", "training-meta", formatDuration(bucket.time_s) || "0:00"));
     list.append(row);
   }
   host.append(list);
-  if (data.golden_share != null) {
-    host.append(el("p", "training-meta", `${Math.round(data.golden_share * 100)}% of distance in the Golden Zone`));
+  if (total > 0) {
+    host.append(el("p", "training-meta", `${Math.round((golden / total) * 100)}% of distance in the Golden Zone`));
   }
   const counts = data.resolution_counts || {};
   host.append(el(
@@ -994,23 +1187,24 @@ function renderZoneCard(data) {
 }
 
 function addZoneMiles(target, zones) {
-  for (const key of ["easy", "golden", "above"]) {
+  for (const key of ["easy", "middle", "golden", "above"]) {
+    if (!target[key]) target[key] = { distance_mi: 0, distance_km: 0 };
     target[key].distance_mi += zones?.[key]?.distance_mi || 0;
     target[key].distance_km += zones?.[key]?.distance_km || 0;
   }
 }
 
 function emptyZoneMiles() {
-  return {
-    easy: { distance_mi: 0, distance_km: 0 },
-    golden: { distance_mi: 0, distance_km: 0 },
-    above: { distance_mi: 0, distance_km: 0 },
-  };
+  const totals = {};
+  for (const key of ["easy", "middle", "golden", "above"]) {
+    totals[key] = { distance_mi: 0, distance_km: 0 };
+  }
+  return totals;
 }
 
 function sumSessionZones(sessions) {
   const totals = emptyZoneMiles();
-  for (const session of sessions) addZoneMiles(totals, session.zones);
+  for (const session of sessions) addZoneMiles(totals, modelZones(session));
   return totals;
 }
 
@@ -1027,13 +1221,15 @@ function renderWeekSession(session) {
   }
   if (session.race_status === "race") title.append(el("span", "tag-badge is-race", "R"));
   else if (session.race_status === "suggested_race") title.append(el("span", "tag-badge is-suggested", "R?"));
+  const zoneName = modelLabel(session);
+  if (zoneName) title.append(el("span", `zone-chip zone-${zoneName}`, ZONE_NAME[zoneName]));
   row.append(title);
   const bits = [];
   if (session.distance_mi != null) bits.push(`${Number(session.distance_mi).toFixed(2)} mi`);
   if (session.average_pace_min_per_mi > 0) bits.push(`${formatPace(session.average_pace_min_per_mi)}/mi`);
   if (session.moving_time_s) bits.push(formatDuration(session.moving_time_s));
   if (bits.length) row.append(el("p", "training-meta", bits.join(" · ")));
-  const legend = zoneLegend(session.zones);
+  const legend = zoneLegend(session);
   if (legend) row.append(legend);
   if (session.description) row.append(el("p", "week-session-notes", session.description));
   return row;
@@ -1059,6 +1255,22 @@ function renderWeekDays(sessions) {
   return details;
 }
 
+function weekPaceNote(week, header) {
+  const current = week.thresholds;
+  if (!current || !header) return null;
+  if (Math.abs(current.lt2_pace_min_per_mi - header.lt2_pace_min_per_mi) < 0.01
+    && Math.abs(current.lt1_pace_min_per_mi - header.lt1_pace_min_per_mi) < 0.01) {
+    return null;
+  }
+  const bounds = current.models?.[state.zoneModel]?.bounds;
+  if (!bounds?.length) return null;
+  const unit = state.unit;
+  const lt2 = unit === "km" ? current.lt2_pace_min_per_km : current.lt2_pace_min_per_mi;
+  const easy = bounds[bounds.length - 1];
+  const easyPace = unit === "km" ? easy.pace_min_per_km : easy.pace_min_per_mi;
+  return `Paces this week: LT2 ${formatPace(lt2)}/${unit} · easy slower than ${formatPace(easyPace)}/${unit}`;
+}
+
 function renderWeeksCard(data) {
   const host = document.getElementById("weeks-card");
   host.replaceChildren(el("h2", null, "By week"));
@@ -1076,19 +1288,18 @@ function renderWeeksCard(data) {
     toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
     const heading = el("div", "week-toggle-main");
     heading.append(el("strong", null, longDate(week.week_start)));
-    const total = (week.zones.easy[unit] + week.zones.golden[unit] + week.zones.above[unit]).toFixed(1);
+    const zones = modelZones(week);
+    const total = zoneKeys().reduce((sum, key) => sum + (zones?.[key]?.[unit] || 0), 0).toFixed(1);
     const count = week.sessions?.length || week.activity_count || 0;
     heading.append(el(
       "span",
       "training-meta",
       `${total} ${state.unit} · ${count} ${count === 1 ? "run" : "runs"}`
     ));
+    const paceNote = weekPaceNote(week, data.thresholds);
+    if (paceNote) heading.append(el("span", "training-meta", paceNote));
     toggle.append(heading);
-    const legend = zoneLegend({
-      easy: week.zones.easy,
-      golden: week.zones.golden,
-      above: week.zones.above,
-    });
+    const legend = zoneLegend(week);
     if (legend) toggle.append(legend);
     toggle.append(el("span", "week-chevron", expanded ? "Hide" : "Show"));
     row.append(toggle);

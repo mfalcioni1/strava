@@ -2,7 +2,8 @@
 
 import unittest
 
-from strava_data.zone_summary import classify_pace, summarize_activity
+from strava_data.threshold import paces_from_vdot, vdot_from_race
+from strava_data.zone_summary import classify_pace, split_pace, summarize_activity
 
 
 class ZoneSummaryTests(unittest.TestCase):
@@ -58,6 +59,45 @@ class ZoneSummaryTests(unittest.TestCase):
         assert average is not None
         self.assertEqual(average["resolution"], "average")
         self.assertAlmostEqual(average["zones"]["easy"]["distance_mi"], 6.0)
+
+    def test_boundary_lap_splits_across_the_shoulder(self) -> None:
+        bounds = paces_from_vdot(vdot_from_race(5000, 20 * 60))
+        lt2 = bounds["lt2_pace_min_per_mi"]
+        fractions = split_pace(lt2, bounds["models"]["physiological"]["bounds"])
+        self.assertAlmostEqual(fractions["golden"], 0.5, places=2)
+        self.assertAlmostEqual(fractions["above"], 0.5, places=2)
+        clear = split_pace(lt2 + 20 / 60.0, bounds["models"]["physiological"]["bounds"])
+        self.assertEqual(clear, {"golden": 1.0})
+
+    def test_steady_pace_is_golden_or_bakken_middle(self) -> None:
+        bounds = paces_from_vdot(vdot_from_race(5000, 20 * 60))
+        pace = 7 + 40 / 60.0
+        wide = split_pace(pace, bounds["models"]["physiological"]["bounds"])
+        narrow = split_pace(pace, bounds["models"]["bakken"]["bounds"])
+        self.assertEqual(wide, {"golden": 1.0})
+        self.assertEqual(narrow, {"middle": 1.0})
+
+    def test_workout_label_ignores_warmup_and_cooldown(self) -> None:
+        bounds = paces_from_vdot(vdot_from_race(5000, 20 * 60))
+        lt2 = bounds["lt2_pace_min_per_mi"]
+        row = {"id": 9, "sport_type": "Run", "distance_mi": 6, "moving_time_s": 3000}
+        summary = summarize_activity(
+            row,
+            thresholds=bounds,
+            is_workout=True,
+            cache={
+                "laps": [
+                    {"distance_mi": 1, "moving_time_s": 600, "pace_min_per_mi": 10},
+                    {"distance_mi": 1, "moving_time_s": lt2 * 60, "pace_min_per_mi": lt2},
+                    {"distance_mi": 1, "moving_time_s": lt2 * 60, "pace_min_per_mi": lt2},
+                    {"distance_mi": 1, "moving_time_s": lt2 * 60, "pace_min_per_mi": lt2},
+                    {"distance_mi": 1, "moving_time_s": 600, "pace_min_per_mi": 10},
+                ]
+            },
+        )
+        assert summary is not None
+        self.assertEqual(summary["models"]["physiological"]["label"], "golden")
+        self.assertGreater(summary["zones"]["easy"]["distance_mi"], 0)
 
     def test_skips_non_runs(self) -> None:
         self.assertIsNone(

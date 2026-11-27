@@ -7,8 +7,21 @@ from typing import Any, Callable
 
 from strava_data.calendar_view import activity_local_date, archive_span
 from strava_data.labels_service import LabelsService, is_run, looks_like_workout
-from strava_data.threshold import estimate_threshold
+from strava_data.threshold import estimate_threshold, threshold_on
 from strava_data.zone_summary import summarize_activity, summarize_by_week, summarize_rows
+
+
+def _majority_from_zones(zones: dict[str, Any] | None) -> str | None:
+    if not zones:
+        return None
+    best: str | None = None
+    best_mi = 0.0
+    for key, bucket in zones.items():
+        miles = float((bucket or {}).get("distance_mi") or 0)
+        if miles > best_mi + 1e-9 or (abs(miles - best_mi) <= 1e-9 and key == "golden" and miles > 0):
+            best = key
+            best_mi = miles
+    return best
 
 
 def _parse_iso_date(raw: str) -> date:
@@ -53,16 +66,20 @@ def _session_entry(
         "has_laps": status.get("has_laps", False),
         "strava_activity_url": row.get("strava_activity_url"),
     }
-    if thresholds is not None:
+    snapshot = threshold_on(thresholds, day) if thresholds is not None else None
+    if snapshot is not None:
         summary = summarize_activity(
             row,
-            lt1_pace_min_per_mi=float(thresholds["lt1_pace_min_per_mi"]),
-            lt2_pace_min_per_mi=float(thresholds["lt2_pace_min_per_mi"]),
+            thresholds=snapshot,
             cache=cache,
+            is_workout=bool(info.get("is_workout")),
         )
         if summary is not None:
             entry["zones"] = summary["zones"]
+            entry["models"] = summary["models"]
             entry["resolution"] = summary["resolution"]
+            entry["pace_min_per_mi"] = summary.get("pace_min_per_mi")
+            entry["zone_label"] = summary.get("label")
     return entry
 
 
@@ -77,6 +94,16 @@ def build_training_summary(
 ) -> dict[str, Any]:
     races = labels.confirmed_races(rows)
     thresholds = estimate_threshold(races, as_of=end)
+    thresholds_start = threshold_on(thresholds, start) if thresholds is not None else None
+    workout_ids = {
+        int(row["id"])
+        for row in rows
+        if row.get("id") is not None
+        and (day := activity_local_date(row)) is not None
+        and start <= day <= end
+        and is_run(row)
+        and labels.annotate(row).get("is_workout")
+    }
     zone_summary = None
     weeks: list[dict[str, Any]] = []
     if thresholds is not None:
@@ -86,6 +113,7 @@ def build_training_summary(
             cache_lookup=cache_lookup,
             start=start,
             end=end,
+            workout_ids=workout_ids,
         )
         weeks = summarize_by_week(
             rows,
@@ -93,6 +121,7 @@ def build_training_summary(
             start=start,
             end=end,
             cache_lookup=cache_lookup,
+            workout_ids=workout_ids,
         )
 
     race_entries: list[dict[str, Any]] = []
@@ -139,6 +168,27 @@ def build_training_summary(
             if key == "golden":
                 golden_mi = bucket["distance_mi"]
 
+    efforts = [
+        {
+            "id": entry["id"],
+            "name": entry.get("name"),
+            "date": entry.get("date"),
+            "pace_min_per_mi": entry.get("pace_min_per_mi"),
+            "is_workout": entry.get("is_workout"),
+            "models": {
+                name: (entry.get("models") or {}).get(name, {}).get("label")
+                or _majority_from_zones((entry.get("models") or {}).get(name, {}).get("zones"))
+                for name in ("physiological", "bakken")
+            },
+        }
+        for entry in (
+            session
+            for week in weeks
+            for session in week.get("sessions", [])
+        )
+        if entry.get("pace_min_per_mi")
+    ]
+
     earliest, latest = archive_span(rows)
     return {
         "from": start.isoformat(),
@@ -146,7 +196,10 @@ def build_training_summary(
         "earliest_date": earliest,
         "latest_date": latest,
         "thresholds": thresholds,
+        "thresholds_start": thresholds_start,
         "zones": zone_summary["zones"] if zone_summary else None,
+        "models": zone_summary["models"] if zone_summary else None,
+        "efforts": efforts,
         "resolution_counts": zone_summary["resolution_counts"] if zone_summary else None,
         "activity_count": zone_summary["activity_count"] if zone_summary else 0,
         "golden_share": round(golden_mi / total_mi, 3) if total_mi > 0 else None,
